@@ -179,3 +179,51 @@ void DM_collectFlash(DataPackage_t * package, int64_t time_us, Sensors_t * senso
  */
 
 void DM_collectRF(DataPackageRF_t * package, int64_t time_us, Sensors_t * sensors, gps_t * gps, AHRS_t * ahrs, flightstate_t flightstate, IGN_t * ign);
+
+/**
+ * @brief Pushes analog data from pointer to Analog Queue
+ *
+ * @param data Pointer to data to push
+ * @return esp_err_t Result of queue operation
+ */
+esp_err_t DM_pushAnalogPacket(Analog_meas_t * data);
+
+/**
+ * @brief Gets analog data from Analog Queue and stores it in given pointer
+ *
+ * @param data Pointer to variable to be overwritten with analog data
+ * @return esp_err_t Result of queue operation
+ */
+esp_err_t DM_getAnalogPacket (Analog_meas_t * data);
+
+/**
+ * @brief Pushes RF data from pointer to RF Queue
+ *
+ * @param data Pointer to data to push
+ * @return esp_err_t Result of queue operation
+ */
+esp_err_t DM_pushRFPacket	 (DataPackageRF_t * data);
+
+/**
+ * @brief Gets RF data from RF Queue and stores it in given pointer
+ *
+ * @param data Pointer to variable to be overwritten with RF data
+ * @return esp_err_t Result of queue operation
+ */
+esp_err_t DM_getRFPacket	 (DataPackageRF_t * data);
+
+/**
+ * @brief Pushes Web data from pointer to Web Queue
+ *
+ * @param data Pointer to data to push
+ * @return esp_err_t Result of queue operation
+ */
+esp_err_t DM_pushWebPacket	 (DataPackage_t * data);
+
+/**
+ * @brief Gets Web data from Web Queue and stores it in given pointer
+ *
+ * @param data Pointer to variable to be overwritten with Web data
+ * @return esp_err_t Result of queue operation
+ */
+esp_err_t DM_getWebPacket	 (DataPackage_t * data);

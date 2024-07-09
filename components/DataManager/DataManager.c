@@ -12,12 +12,21 @@ static DataPackage_t DataPackage_rb[DA_MAIN_QUEUE_SIZE] __attribute__((aligned(4
 //--------------- QUEUE variables ------------------
 QueueHandle_t  queue_StorageFree;
 QueueHandle_t  queue_StorageUsed;
+QueueHandle_t  queue_AnalogToMain;
+QueueHandle_t  queue_MainToTelemetry;
+QueueHandle_t  queue_MainToWeb;
 
 static StaticQueue_t  queue_StorageFree_struct;
 static StaticQueue_t  queue_StorageUsed_struct;
+static StaticQueue_t  queue_AnalogToMain_struct;
+static StaticQueue_t  queue_MainToTelemetry_struct;
+static StaticQueue_t  queue_MainToWeb_struct;
 
-static uint8_t queue_StorageFree_buf[ DA_MAIN_QUEUE_SIZE * sizeof(&DataPackage_rb) ];
-static uint8_t queue_StorageUsed_buf[ DA_MAIN_QUEUE_SIZE * sizeof(&DataPackage_rb) ];
+static uint8_t queue_StorageFree_buf	[ DA_MAIN_QUEUE_SIZE * sizeof(&DataPackage_rb) ];
+static uint8_t queue_StorageUsed_buf	[ DA_MAIN_QUEUE_SIZE * sizeof(&DataPackage_rb) ];
+static uint8_t queue_AnalogToMain_buf	[ 1 * sizeof(Analog_meas_t) ];
+static uint8_t queue_MainToTelemetry_buf[ 1 * sizeof(DataPackageRF_t) ];
+static uint8_t queue_MainToWeb_buf		[ 1 * sizeof(DataPackage_t) ];
 
 
 //--------------- Misc variables ----------------------
@@ -28,14 +37,30 @@ esp_err_t DM_init(){
 	memset(DataPackage_rb, 0, sizeof(DataPackage_rb));
 
 	//----- Create queues ----------
-	queue_StorageFree = xQueueCreateStatic( DA_MAIN_QUEUE_SIZE,
+	queue_StorageFree  		= xQueueCreateStatic( DA_MAIN_QUEUE_SIZE,
 							sizeof(&DataPackage_rb[0]),
 							queue_StorageFree_buf,
 							&queue_StorageFree_struct);
-	queue_StorageUsed = xQueueCreateStatic( DA_MAIN_QUEUE_SIZE,
+
+	queue_StorageUsed  		= xQueueCreateStatic( DA_MAIN_QUEUE_SIZE,
 							sizeof(&DataPackage_rb[0]),
 							queue_StorageUsed_buf,
 							&queue_StorageUsed_struct);
+
+	queue_AnalogToMain 		= xQueueCreateStatic( 1,
+							sizeof(Analog_meas_t),
+							queue_AnalogToMain_buf,
+							&queue_AnalogToMain_struct);
+
+	queue_MainToTelemetry 	= xQueueCreateStatic( 1,
+							sizeof(DataPackageRF_t),
+							queue_MainToTelemetry_buf,
+							&queue_MainToTelemetry_struct);
+
+	queue_MainToWeb 	  	= xQueueCreateStatic( 1,
+							sizeof(DataPackage_t),
+							queue_MainToWeb_buf,
+							&queue_MainToWeb_struct);
 
 	//----- Check queues -----------
 	if(queue_StorageFree == 0){
@@ -61,11 +86,17 @@ esp_err_t DM_init(){
 }
 
 uint16_t DM_checkWaitingElementsNumber(){
+	if(queue_StorageUsed == NULL)
+		return 0;
+
 	return DA_MAIN_QUEUE_SIZE-uxQueueSpacesAvailable(queue_StorageUsed);
 }
 
 //-------------------------- Unload from Main RB ---------------------------
 esp_err_t DM_getUsedPointerFromMainRB(DataPackage_t ** ptr){
+	if(queue_StorageUsed == NULL)
+		return ESP_FAIL;
+
 	if(xQueueReceive(queue_StorageUsed, ptr, 0) != pdTRUE)
 		return ESP_FAIL;
 
@@ -73,6 +104,9 @@ esp_err_t DM_getUsedPointerFromMainRB(DataPackage_t ** ptr){
 }
 
 esp_err_t DM_getUsedPointerFromMainRB_wait(DataPackage_t ** ptr){
+	if(queue_StorageUsed == NULL)
+		return ESP_FAIL;
+
 	if(xQueueReceive(queue_StorageUsed, ptr, pdMS_TO_TICKS( 100 )) != pdTRUE)
 		return ESP_FAIL;
 
@@ -80,6 +114,9 @@ esp_err_t DM_getUsedPointerFromMainRB_wait(DataPackage_t ** ptr){
 }
 
 esp_err_t DM_returnUsedPointerToMainRB(DataPackage_t ** ptr){
+	if(queue_StorageFree == NULL)
+		return ESP_FAIL;
+
 	if(xQueueSend(queue_StorageFree, ptr, 0) != pdTRUE)
 			return ESP_FAIL;
 
@@ -88,6 +125,9 @@ esp_err_t DM_returnUsedPointerToMainRB(DataPackage_t ** ptr){
 
 //--------------------------- Loading to Main RB --------------------------
 esp_err_t IRAM_ATTR DM_getFreePointerToMainRB(DataPackage_t ** ptr){
+	if((queue_StorageFree == NULL) || (queue_StorageUsed == NULL))
+		return ESP_FAIL;
+
 	if(xQueueReceive(queue_StorageFree, ptr, 0) != pdTRUE){
 		//no free item in Free Queue get oldest from Used Queue
 		if(xQueueReceive(queue_StorageUsed, ptr, 0) != pdTRUE)
@@ -199,4 +239,46 @@ void IRAM_ATTR DM_collectRF(DataPackageRF_t * package, int64_t time_us, Sensors_
 	package->sats_fix     = ((gps->sats_in_use) & 0x3F) | (((uint8_t)(gps->fix)) << 6);
 
 	package->state = flightstate;
+}
+
+esp_err_t DM_pushAnalogPacket(Analog_meas_t * data){
+	if(queue_AnalogToMain == NULL)
+		return ESP_FAIL;
+
+	return xQueueOverwrite(queue_AnalogToMain, (void *)data);
+}
+
+esp_err_t DM_getAnalogPacket(Analog_meas_t * data){
+	if(queue_AnalogToMain == NULL)
+		return ESP_FAIL;
+
+	return xQueueReceive(queue_AnalogToMain, data, 0);
+}
+
+esp_err_t DM_pushRFPacket(DataPackageRF_t * data){
+	if(queue_MainToTelemetry == NULL)
+		return ESP_FAIL;
+
+	return xQueueOverwrite(queue_MainToTelemetry, (void *)data);
+}
+
+esp_err_t DM_getRFPacket(DataPackageRF_t * data){
+	if(queue_MainToTelemetry == NULL)
+		return ESP_FAIL;
+
+	return xQueueReceive(queue_MainToTelemetry, data, 0);
+}
+
+esp_err_t DM_pushWebPacket(DataPackage_t * data){
+	if(queue_MainToWeb == NULL)
+		return ESP_FAIL;
+
+	return xQueueOverwrite(queue_MainToWeb, (void *)data);
+}
+
+esp_err_t DM_getWebPacket(DataPackage_t * data){
+	if(queue_MainToWeb == NULL)
+		return ESP_FAIL;
+
+	return xQueueReceive(queue_MainToWeb, data, 0);
 }

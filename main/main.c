@@ -31,11 +31,6 @@
 
 static const char *TAG = "KP-PTR";
 
-//----------- Queues etc ---------------
-QueueHandle_t queue_AnalogToMain;
-QueueHandle_t queue_MainToTelemetry;
-QueueHandle_t queue_MainToWeb;
-
 /**
  * @brief Main Task with sensors handling, data managment, AHRS calculations
  * and Flight State Detection
@@ -83,8 +78,7 @@ void task_kpptr_main(void *pvParameter){
 		GPS_getData(&gps_d, 0);
 		FSD_detect(time_us/1000);
 
-		xQueueReceive(queue_AnalogToMain, &Analog_meas, 0);
-
+		DM_getAnalogPacket(&Analog_meas);
 		DM_collectFlash(&DataPackage_d, time_us, Sensors_get(), &gps_d, AHRS_getData(), FSD_getState(), NULL, &Analog_meas, Servo_get());
 
 		if(DM_getFreePointerToMainRB(&DataPackage_ptr) == ESP_OK){
@@ -104,14 +98,14 @@ void task_kpptr_main(void *pvParameter){
 		if(((prevTickCountRF + pdMS_TO_TICKS( 1000 )) <= xLastWakeTime)){
 			prevTickCountRF = xLastWakeTime;
 			DM_collectRF(&DataPackageRF_d, time_us, Sensors_get(), &gps_d, AHRS_getData(), FSD_getState(), NULL);
-			xQueueOverwrite(queue_MainToTelemetry, (void *)&DataPackageRF_d); // add to telemetry queue
+			DM_pushRFPacket(&DataPackageRF_d); // add to telemetry queue
 		}
 #endif
 
 		//send data to Web every 1000ms
 		if(((prevTickCountWeb + pdMS_TO_TICKS( 1000 )) <= xLastWakeTime)){
 			prevTickCountWeb = xLastWakeTime;
-			xQueueOverwrite(queue_MainToWeb, (void *)DataPackage_ptr); // add to Web queue
+			DM_pushWebPacket(&DataPackage_d); // add to Web queue
 		}
 
 	}
@@ -134,8 +128,10 @@ void task_kpptr_telemetry(void *pvParameter){
 
 	SysMgr_checkout(checkout_lora, check_ready);
 	while(1){
-		if(xQueueReceive(queue_MainToTelemetry, &DataPackageRF_d, 100)){
+		if(DM_getRFPacket(&DataPackageRF_d)){
 			LORA_sendPacketLoRa((uint8_t *)&DataPackageRF_d, sizeof(DataPackageRF_t), LORA_TX_NO_WAIT);
+		} else {
+			vTaskDelay(pdMS_TO_TICKS( 100 ));
 		}
 	}
 #else
@@ -237,7 +233,7 @@ void task_kpptr_utils(void *pvParameter){
 		LED_srv();
 		IGN_srv(pdTICKS_TO_MS(xTaskGetTickCount ()));
 
-		if(xQueueReceive(queue_MainToWeb, &DataPackage_d, 0)){
+		if(DM_getWebPacket(&DataPackage_d)){
 			Web_live_from_DataPackage(&DataPackage_d);
 
 #if defined GNSS_UART
@@ -294,7 +290,7 @@ void task_kpptr_analog(void *pvParameter){
 			LED_setIGN(i, 20, Analog_meas.IGN_det[i]);
 		}
 
-		xQueueOverwrite(queue_AnalogToMain, (void *)&Analog_meas);
+		DM_pushAnalogPacket(&Analog_meas);
 	}
 	vTaskDelete(NULL);
 }
@@ -377,7 +373,21 @@ void task_kpptr_sysmgr(void *pvParameter){
 		}
 
 
-		vTaskDelay(pdMS_TO_TICKS( 100 ));	// Limit loop rate to max 10Hz
+		vTaskDelay(pdMS_TO_TICKS( 1000 ));	// Limit loop rate to max 10Hz
+	}
+}
+
+/**
+ * @brief Custom Error handling
+ *
+ */
+void check_error(esp_err_t state, char* name){
+	if(state != ESP_OK){
+		SysMgr_checkout(checkout_sysmgr, check_fail);
+		while(1){
+			ESP_LOGE(TAG, "Error: %s", name);
+			vTaskDelay(pdMS_TO_TICKS( 1000 ));	// Repeat every 1s
+		}
 	}
 }
 
@@ -387,38 +397,35 @@ void task_kpptr_sysmgr(void *pvParameter){
  */
 void app_main(void)
 {
-    nvs_flash_init();
-    Web_storageInit();
-    Preferences_init();
-    SysMgr_init();
+	// Init SysMgr and Utils task first (LED and buzzer needed for error indication)
+	check_error(SysMgr_init(), "SysMgr init");
+	xTaskCreatePinnedToCore(&task_kpptr_sysmgr, 	"task_kpptr_sysmgr", 	1024*4, NULL, configMAX_PRIORITIES - 10, NULL, ESP_CORE_0);
+	xTaskCreatePinnedToCore(&task_kpptr_utils, 		"task_kpptr_utils", 	1024*4, NULL, configMAX_PRIORITIES - 14, NULL, ESP_CORE_0);
+	vTaskDelay(pdMS_TO_TICKS( 100 ));
+
+	// Init core components
+	check_error(nvs_flash_init(), "NVS init");
+	check_error(Web_storageInit(), "Web storage init");
+	check_error(Preferences_init(), "Preferences init");
+	check_error(SPI_init(), "SPI init");
+	check_error(DM_init(), "DM init");
+
 
     // Init Web component and make checkout
     if(Web_init() == ESP_OK){
     	SysMgr_checkout(checkout_web, check_ready);
     } else {
     	SysMgr_checkout(checkout_web, check_fail);
+    	check_error(ESP_FAIL, "Web init");
     }
 
-    SPI_init();
-    DM_init();
-
-    //-----
+    // Get current Preferences and pass them to Web
     Preferences_data_t pref;
 	if(Preferences_get(&pref) == ESP_OK){
 		Web_status_updateconfig(0, 12345, pref.drouge_alt_m, pref.main_alt_m);
 	}
 
-    //----- Create queues ----------
-    queue_AnalogToMain    = xQueueCreate( 1, sizeof( Analog_meas_t   ) );
-    queue_MainToTelemetry = xQueueCreate( 1, sizeof( DataPackageRF_t ) );
-    queue_MainToWeb 	  = xQueueCreate( 1, sizeof( DataPackage_t   ) );
 
-    //----- Check queues -----------
-    if(queue_AnalogToMain == 0)
-    	ESP_LOGE(TAG, "Failed to create queue -> queue_AnalogToMain");
-
-    xTaskCreatePinnedToCore(&task_kpptr_sysmgr, 	"task_kpptr_sysmgr", 	1024*4, NULL, configMAX_PRIORITIES - 10, NULL, ESP_CORE_0);
-    xTaskCreatePinnedToCore(&task_kpptr_utils, 		"task_kpptr_utils", 	1024*4, NULL, configMAX_PRIORITIES - 14, NULL, ESP_CORE_0);
     xTaskCreatePinnedToCore(&task_kpptr_analog, 	"task_kpptr_analog", 	1024*4, NULL, configMAX_PRIORITIES - 13, NULL, ESP_CORE_0);
     xTaskCreatePinnedToCore(&task_kpptr_storage,	"task_kpptr_storage",   1024*4, NULL, configMAX_PRIORITIES - 3,  NULL, ESP_CORE_0);
     xTaskCreatePinnedToCore(&task_kpptr_telemetry,	"task_kpptr_telemetry", 1024*4, NULL, configMAX_PRIORITIES - 4,  NULL, ESP_CORE_0);

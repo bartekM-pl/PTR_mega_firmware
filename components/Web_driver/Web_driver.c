@@ -84,7 +84,9 @@ esp_err_t Web_init(void){
 		ret = Web_http_init(base_path);
 	}
 
-	Web_cmd_init(CONFIG_KPPTR_MASTERKEY);
+	if(ret == ESP_OK){
+		ret = Web_cmd_init(CONFIG_KPPTR_MASTERKEY);
+	}
 	
 	return ret;
 }
