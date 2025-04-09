@@ -4,6 +4,7 @@
 #include "esp_err.h"
 #include "BOARD.h"
 #include "DataManager.h"
+
 #define DA_MAIN_QUEUE_SIZE 100
 
 //--------------- Main Data Buffer ----------------
@@ -171,32 +172,46 @@ void IRAM_ATTR DM_collectFlash(DataPackage_t * package, int64_t time_us, Sensors
 	package->blank[4]			= 0;
 
 	package->flightstate = (uint8_t)flightstate;
-
-	
-
 }
 
-void IRAM_ATTR DM_collectRF(DataPackageRF_t * package, int64_t time_us, Sensors_t * sensors, gps_t * gps, AHRS_t * ahrs, flightstate_t flightstate, IGN_t * ign){
-	package->id           = 1024;
-	package->packet_no    = packet_counter++;
-	package->packet_id    = 0x00AA;	//packet_id - 0x0001 -> first type of test frame
-	package->timestamp_ms = (uint32_t)(time_us/1000);
+void IRAM_ATTR DM_collectRF(DataPackageRF_t * package, int64_t time_us, Sensors_t * sensors, gps_t * gps, AHRS_t * ahrs, flightstate_t flightstate, IGN_t * ign, uint32_t vbat){
+	kppacket_legacyheader_t header = {
+		.packet_id.msg_type 	= PACKET_LEGACY_FULL,
+		.packet_id.msg_ver 		= 0,
+		.packet_id.retransmit 	= 0,
+		.packet_id.encoded 		= 0,
+		.packet_id.redu 		= 0,
+		.sender_id 				= 1234,
+		.packet_no 				= packet_counter++,
+		.timestamp_ms 			= (uint32_t)(time_us/1000)
+	};
 
-	package->vbat_10  = 0;						// 1mV/LSB -> 100mV/LSB
-	package->accX_100 = (int16_t)(sensors->LSM6DSO32.accX * 100.0f);
-	package->accY_100 = (int16_t)(sensors->LSM6DSO32.accY * 100.0f);
-	package->accZ_100 = (int16_t)(sensors->LSM6DSO32.accZ * 100.0f);
+	kppacket_payload_legacyfull_t payload = {
+			.state = flightstate,
+			.flags = 0,
 
-	package->gyroX_10 = (int16_t)(sensors->LSM6DSO32.gyroX * 100.0f);
-	package->gyroY_10 = (int16_t)(sensors->LSM6DSO32.gyroY * 100.0f);
-	package->gyroZ_10 = (int16_t)(sensors->LSM6DSO32.gyroZ * 100.0f);
+			.vbat_10 = (uint8_t)(vbat / 100.0f),	//Vbat*10
 
-	package->pressure = sensors->MS5607.press;
+			.accX_100 = (int16_t)(sensors->LSM6DSO32.accX * 100.0f),	//Acc*100 [g]
+			.accY_100 = (int16_t)(sensors->LSM6DSO32.accY * 100.0f),
+			.accZ_100 = (int16_t)(sensors->LSM6DSO32.accZ * 100.0f),
 
-	package->lat      = (int32_t)(gps->latitude  * 10000000.0f);
-	package->lon      = (int32_t)(gps->longitude * 10000000.0f);
-	package->alti_gps = (int32_t)(gps->altitude);
-	package->sats_fix     = ((gps->sats_in_use) & 0x3F) | (((uint8_t)(gps->fix)) << 6);
+			.gyroX_10 = (int16_t)(sensors->LSM6DSO32.gyroX * 100.0f),	//Gyro*10 [deg/s]
+			.gyroY_10 = (int16_t)(sensors->LSM6DSO32.gyroY * 100.0f),
+			.gyroZ_10 = (int16_t)(sensors->LSM6DSO32.gyroZ * 100.0f),
 
-	package->state = flightstate;
+			.tilt_100 		= (int16_t)(ahrs->orientation.euler.tilt * 100.0f),	//Tilt*100 [deg]
+			.pressure 		= sensors->MS5607.press,							//Pressure [Pa]
+			.velocity_10 	= (int16_t)(ahrs->ascent_rate * 10.0f),				//Velocity*10 [m/s]
+			.altitude 		= (uint16_t)ahrs->altitude,							//Altitude [m]
+
+			.lat 		= (int32_t)(gps->latitude  * 10000000.0f),		//[1e-7 deg]
+			.lon 		= (int32_t)(gps->longitude * 10000000.0f),		//[1e-7 deg]
+			.alti_gps 	= (int32_t)(gps->altitude),						//Height above ellipsoid [- mm]
+			.sats_fix 	= ((gps->sats_in_use) & 0x3F) | (((uint8_t)(gps->fix)) << 6)	//6b - sats + 2b fix
+	};
+
+	package->packet_len = sizeof(kppacket_legacyheader_t) + sizeof(kppacket_payload_legacyfull_t);
+	memcpy(&(package->legacyheader),  &header, sizeof(kppacket_legacyheader_t));
+	memcpy(&(package->legacypayload), &payload, sizeof(kppacket_payload_legacyfull_t));
 }
